@@ -1,0 +1,13 @@
+name: Build 4.19 fgetpriority
+on:
+  push:
+    branches: [ master ]
+    paths:
+      - 'BUILD_TRIGGER'
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ready
