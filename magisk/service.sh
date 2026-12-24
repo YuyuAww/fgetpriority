@@ -2,7 +2,11 @@
 MODDIR=${0%/*}
 CALLER_PKGS=com.eltavine.duckdetector
 SYNC_INTERVAL=15
-[ -f "$MODDIR/config.conf" ] && . "$MODDIR/config.conf"
+if [ -f "$MODDIR/config.conf" ]; then
+    . "$MODDIR/config.conf"
+    # Backward compatibility with single-package key
+    [ -z "$CALLER_PKGS" ] && [ -n "$CALLER_PKG" ] && CALLER_PKGS="$CALLER_PKG"
+fi
 
 PIDFILE=/dev/.kfgp_daemon.pid
 if [ -f "$PIDFILE" ]; then

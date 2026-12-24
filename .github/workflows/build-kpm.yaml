@@ -1,27 +1,32 @@
-name: Build kfgp KPM & module ZIP
+name: Build kfgp KPM Module
 on:
   push:
     branches: [ master ]
     paths:
       - 'magisk/**'
+      - 'kpm/**'
       - '.github/workflows/build-kpm.yaml'
   workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: kfgp-release
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-22.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build KPM and tool
+      - name: Build kfgp.kpm
         run: |
           set -euxo pipefail
-          exec > >(tee kpm-build.log) 2>&1
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu curl zip
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu zip
           git clone --depth 1 https://github.com/bmax121/KernelPatch.git /tmp/KernelPatch
           KP=/tmp/KernelPatch
           INCS="-I$KP/kernel/include -I$KP/kernel/patch/include -I$KP/kernel/linux/include -I$KP/kernel/linux/arch/arm64/include -I$KP/kernel/linux/tools/arch/arm64/include"
@@ -29,35 +34,41 @@ jobs:
           mkdir -p out
           aarch64-linux-gnu-gcc $FLAGS $INCS -Tkpm/kpm.lds -c kpm/kfgp.c -o out/kfgp.o
           aarch64-linux-gnu-gcc -nostdlib -r -o out/kfgp.kpm out/kfgp.o
+          aarch64-linux-gnu-nm -u out/kfgp.kpm
 
-      - name: Build kfgpctl (static ARM64 bionic)
+      - name: Build kfgpctl (static ARM64)
         run: |
           set -euxo pipefail
-          curl -fL https://paste.rs/WWBe6 -o kpm/kfgpctl.c
           NDK=$(ls -d /usr/local/lib/android/sdk/ndk/* | sort -V | tail -n1)
           TC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          "$TC/aarch64-linux-android29-clang" -static -Wall -O2 -o out/kfgpctl kpm/kfgpctl.c
+          "$TC/aarch64-linux-android29-clang" -static -O2 -o out/kfgpctl kpm/kfgpctl.c
           "$TC/llvm-strip" -s out/kfgpctl
 
-      - name: Package Magisk/APatch module ZIP
+      - name: Package standard Magisk/APatch module ZIP
         run: |
           set -euxo pipefail
           STAGE=$(mktemp -d)
-          cp magisk/module.prop magisk/config.conf magisk/*.sh "$STAGE/"
-          mkdir -p "$STAGE/bin" "$STAGE/webroot"
+          cp -r magisk/. "$STAGE/"
+          # If customize.sh is present, standard update-binary excludes it after self-contained extraction
+          mkdir -p "$STAGE/bin"
           cp out/kfgp.kpm "$STAGE/kfgp.kpm"
           cp out/kfgpctl "$STAGE/bin/kfgpctl"
-          curl -fL https://paste.rs/XJIvX -o "$STAGE/webroot/index.html"
-          # tiny transparent png icon (optional; managers fall back if missing)
           python3 -c "import base64;open('$STAGE/icon.png','wb').write(base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAQAAAC1+jfqAAAAF0lEQVR42mNkYPj/n4GBgYGJAQoAHgQCAKf/BwHY/5mYAAAAAElFTkSuQmCC'))"
-          chmod 0644 "$STAGE/module.prop" "$STAGE/config.conf" "$STAGE/kfgp.kpm" "$STAGE/webroot/index.html"
-          chmod 0755 "$STAGE"/*.sh "$STAGE/bin/kfgpctl"
-          (cd "$STAGE" && zip -r "$GITHUB_WORKSPACE/out/kfgp-module.zip" .)
+
+          # 1) Keep updater script/metadata; make scripts executable
+          chmod 0644 "$STAGE/module.prop" "$STAGE/config.conf" "$STAGE/kfgp.kpm" "$STAGE/icon.png"
+          chmod 0644 "$STAGE/webroot/index.html" "$STAGE/META-INF/com/google/android/updater-script"
+          chmod 0755 "$STAGE"/*.sh "$STAGE/bin/kfgpctl" "$STAGE/META-INF/com/google/android/update-binary"
+
+          # 2) Syntax check shell scripts before packing
+          for s in "$STAGE"/*.sh "$STAGE/META-INF/com/google/android/update-binary"; do bash -n "$s"; done
+
+          (cd "$STAGE" && zip -qr "$GITHUB_WORKSPACE/out/kfgp-module.zip" .)
           ls -lh out/kfgp-module.zip
 
-      - name: Release
+      - name: Publish Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release delete kfgp-latest --yes || true
-          gh release create kfgp-latest out/kfgp.kpm out/kfgpctl out/kfgp-module.zip kpm-build.log --title kfgp-latest --notes "kfgp KPM module with WebUI (v1.2)"
+          gh release create kfgp-latest out/kfgp-module.zip out/kfgp.kpm out/kfgpctl --title "kfgp-latest" --notes "kfgp KPM module (Magisk/APatch package with installer & WebUI)"

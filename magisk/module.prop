@@ -1,7 +1,7 @@
 id=kfgp
 name=kfgp getpriority UID Filter
-version=v1.2.0
-versionCode=3
+version=v1.3.0
+versionCode=4
 author=YuyuAww
-description=KPM getpriority UID visibility filter with WebUI management and HMA-OSS multi-caller auto-sync.
+description=KPM getpriority UID visibility filter with WebUI management, standard Magisk installer and HMA-OSS multi-caller auto-sync.
 webuiIcon=icon.png
