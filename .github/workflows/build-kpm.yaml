@@ -2,10 +2,11 @@ name: Build kfgp KPM Module
 on:
   push:
     branches: [ master ]
-    paths:
-      - 'magisk/**'
-      - 'kpm/**'
-      - '.github/workflows/build-kpm.yaml'
+    tags:
+      - 'v*'
+    paths-ignore:
+      - 'README.md'
+      - 'README_zh-CN.md'
   workflow_dispatch:
 
 permissions:
@@ -13,7 +14,7 @@ permissions:
 
 concurrency:
   group: kfgp-release
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -49,26 +50,51 @@ jobs:
           set -euxo pipefail
           STAGE=$(mktemp -d)
           cp -r magisk/. "$STAGE/"
-          # If customize.sh is present, standard update-binary excludes it after self-contained extraction
           mkdir -p "$STAGE/bin"
           cp out/kfgp.kpm "$STAGE/kfgp.kpm"
           cp out/kfgpctl "$STAGE/bin/kfgpctl"
           python3 -c "import base64;open('$STAGE/icon.png','wb').write(base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAQAAAC1+jfqAAAAF0lEQVR42mNkYPj/n4GBgYGJAQoAHgQCAKf/BwHY/5mYAAAAAElFTkSuQmCC'))"
 
-          # 1) Keep updater script/metadata; make scripts executable
+          # Guard: META-INF installer scripts MUST exist before packing
+          test -f "$STAGE/META-INF/com/google/android/update-binary"
+          test -f "$STAGE/META-INF/com/google/android/updater-script"
+
           chmod 0644 "$STAGE/module.prop" "$STAGE/config.conf" "$STAGE/kfgp.kpm" "$STAGE/icon.png"
           chmod 0644 "$STAGE/webroot/index.html" "$STAGE/META-INF/com/google/android/updater-script"
           chmod 0755 "$STAGE"/*.sh "$STAGE/bin/kfgpctl" "$STAGE/META-INF/com/google/android/update-binary"
 
-          # 2) Syntax check shell scripts before packing
           for s in "$STAGE"/*.sh "$STAGE/META-INF/com/google/android/update-binary"; do bash -n "$s"; done
 
           (cd "$STAGE" && zip -qr "$GITHUB_WORKSPACE/out/kfgp-module.zip" .)
+
+          python3 - <<'PY'
+          import zipfile
+          z = zipfile.ZipFile('out/kfgp-module.zip')
+          names = set(z.namelist())
+          for m in ['META-INF/com/google/android/update-binary', 'META-INF/com/google/android/updater-script', 'webroot/index.html', 'bin/kfgpctl']:
+              assert m in names, f'missing {m} in zip'
+          assert z.getinfo('META-INF/com/google/android/update-binary').external_attr >> 16 & 0o111
+          print('ZIP verified: META-INF installer present and executable')
+          PY
           ls -lh out/kfgp-module.zip
 
-      - name: Publish Release
+      - name: Upload to kfgp-latest release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release delete kfgp-latest --yes || true
-          gh release create kfgp-latest out/kfgp-module.zip out/kfgp.kpm out/kfgpctl --title "kfgp-latest" --notes "kfgp KPM module (Magisk/APatch package with installer & WebUI)"
+          gh release create kfgp-latest out/kfgp-module.zip out/kfgp.kpm out/kfgpctl \
+            --title "kfgp-latest (v1.3.0)" \
+            --notes "kfgp KPM module v1.3.0 (Magisk/APatch package with META-INF installer & WebUI)." \
+            --latest=false
+
+      - name: Upload to versioned tag release (v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          gh release delete "$TAG" --yes || true
+          gh release create "$TAG" out/kfgp-module.zip out/kfgp.kpm out/kfgpctl \
+            --title "$TAG - kfgp KPM UID Filter" \
+            --notes "Standard Magisk/APatch module package (includes META-INF installer, WebUI, multi-caller HMA-OSS sync). Target: KernelPatch / FolkPatch on ARM64 4.19+ (KPM support)."
