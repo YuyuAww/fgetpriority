@@ -1,1 +1,1 @@
-.github/workflows/build-kpm.yaml
+.github/workflows/build-webui.yaml
