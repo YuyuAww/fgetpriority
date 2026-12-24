@@ -1,0 +1,6 @@
+id=kfgp
+name=kfgp getpriority UID Filter
+version=v1.0.0
+versionCode=1
+author=YuyuAww
+description=KPM getpriority UID visibility filter synced with HMA-OSS hidden list. Auto-loads on boot and refreshes rules periodically.

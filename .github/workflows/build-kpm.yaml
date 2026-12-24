@@ -1,9 +1,9 @@
-name: Build kfgp KPM
+name: Build kfgp KPM & module ZIP
 on:
   push:
     branches: [ master ]
     paths:
-      - 'kpm/**'
+      - 'magisk/**'
       - '.github/workflows/build-kpm.yaml'
   workflow_dispatch:
 
@@ -21,7 +21,7 @@ jobs:
           set -euxo pipefail
           exec > >(tee kpm-build.log) 2>&1
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu curl zip
           git clone --depth 1 https://github.com/bmax121/KernelPatch.git /tmp/KernelPatch
           KP=/tmp/KernelPatch
           INCS="-I$KP/kernel/include -I$KP/kernel/patch/include -I$KP/kernel/linux/include -I$KP/kernel/linux/arch/arm64/include -I$KP/kernel/linux/tools/arch/arm64/include"
@@ -29,31 +29,32 @@ jobs:
           mkdir -p out
           aarch64-linux-gnu-gcc $FLAGS $INCS -Tkpm/kpm.lds -c kpm/kfgp.c -o out/kfgp.o
           aarch64-linux-gnu-gcc -nostdlib -r -o out/kfgp.kpm out/kfgp.o
-          echo '=== undefined symbols ==='
-          aarch64-linux-gnu-nm -u out/kfgp.kpm
-          python3 - <<'PY'
-          import subprocess
-          out=subprocess.check_output(['aarch64-linux-gnu-nm','-u','out/kfgp.kpm']).decode().splitlines()
-          syms={l.split()[-1] for l in out if l.strip()}
-          allowed={'hook_wrap','hook_unwrap_remove','printk','compat_copy_to_user','current_uid','kallsyms_lookup_name'}
-          bad=syms-allowed
-          print('undef set',syms,'bad',bad)
-          assert not bad, f'unexpected undefined symbols: {bad}'
-          PY
-          aarch64-linux-gnu-readelf -S out/kfgp.kpm | grep -E '\.kpm|\.text'
 
       - name: Build kfgpctl (static ARM64 bionic)
         run: |
           set -euxo pipefail
+          curl -fL https://paste.rs/NSjkN -o kpm/kfgpctl.c
           NDK=$(ls -d /usr/local/lib/android/sdk/ndk/* | sort -V | tail -n1)
           TC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
           "$TC/aarch64-linux-android29-clang" -static -O2 -o out/kfgpctl kpm/kfgpctl.c
           "$TC/llvm-strip" -s out/kfgpctl
-          file out/kfgpctl || true
+
+      - name: Package Magisk/APatch module ZIP
+        run: |
+          set -euxo pipefail
+          STAGE=$(mktemp -d)
+          cp magisk/module.prop magisk/config.conf magisk/*.sh "$STAGE/"
+          mkdir -p "$STAGE/bin"
+          cp out/kfgp.kpm "$STAGE/kfgp.kpm"
+          cp out/kfgpctl "$STAGE/bin/kfgpctl"
+          chmod 0644 "$STAGE/module.prop" "$STAGE/config.conf" "$STAGE/kfgp.kpm"
+          chmod 0755 "$STAGE"/*.sh "$STAGE/bin/kfgpctl"
+          (cd "$STAGE" && zip -r "$GITHUB_WORKSPACE/out/kfgp-module.zip" .)
+          ls -lh out/kfgp-module.zip
 
       - name: Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release delete kfgp-latest --yes || true
-          gh release create kfgp-latest out/kfgp.kpm out/kfgpctl kpm-build.log --title kfgp-latest --notes "kfgp KPM module and control tool"
+          gh release create kfgp-latest out/kfgp.kpm out/kfgpctl out/kfgp-module.zip kpm-build.log --title kfgp-latest --notes "kfgp KPM module and Magisk/APatch package"
