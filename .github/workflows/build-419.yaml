@@ -43,8 +43,9 @@ jobs:
           echo "KERNELRELEASE check: $(make -s -C $KDIR ARCH=arm64 kernelrelease)"
           cp /tmp/ci_extract/ci/Module.symvers $KDIR/Module.symvers
           touch $KDIR/Module.symvers
+          make -C $KDIR M=$PWD/hello ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="clang-14 --target=aarch64-linux-gnu" LD=ld.lld-14 modules
           make -C $KDIR M=$PWD/kernel ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="clang-14 --target=aarch64-linux-gnu" LD=ld.lld-14 CONFIG_FGETPRIORITY=m KCFLAGS="-w" EXTRA_CFLAGS="-w" modules
-          ls -lh kernel/fgetpriority.ko
+          ls -lh kernel/fgetpriority.ko hello/hello.ko
           strings kernel/fgetpriority.ko | grep vermagic
           clang-14 --target=aarch64-linux-gnu -fuse-ld=/usr/bin/ld.lld-14 -ffreestanding -nostdlib -static -Os -fno-builtin -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables -Wl,--build-id=none -o fgpctl tools/fgpctl.c
           llvm-strip-14 -s fgpctl
@@ -68,6 +69,7 @@ jobs:
         run: |
           gh release delete fgp-419-latest --yes || true
           FILES="build.log"
+          [ -f hello/hello.ko ] && FILES="$FILES hello/hello.ko"
           [ -f fgetpriority-419.ko ] && FILES="$FILES fgetpriority-419.ko"
           [ -f fgp-419-bundle.tar.gz ] && FILES="$FILES fgp-419-bundle.tar.gz"
           [ -f fgpctl ] && FILES="$FILES fgpctl"
