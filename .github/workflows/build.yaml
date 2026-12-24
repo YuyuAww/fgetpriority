@@ -1,5 +1,4 @@
 name: Disabled GKIs
-github
 on:
   workflow_dispatch:
 
