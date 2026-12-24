@@ -1,6 +1,6 @@
 #!/system/bin/sh
 MODDIR=${0%/*}
-CALLER_PKG=com.eltavine.duckdetector
+CALLER_PKGS=com.eltavine.duckdetector
 SYNC_INTERVAL=15
 [ -f "$MODDIR/config.conf" ] && . "$MODDIR/config.conf"
 
@@ -14,5 +14,8 @@ fi
 
 chmod 0755 "$MODDIR/bin/kfgpctl"
 "$MODDIR/bin/kfgpctl" load "$MODDIR/kfgp.kpm"
-"$MODDIR/bin/kfgpctl" daemon "$CALLER_PKG" "$SYNC_INTERVAL" "$MODDIR/disable_filter" >/dev/null 2>&1 &
-echo $! > "$PIDFILE"
+setsid "$MODDIR/bin/kfgpctl" daemon "$CALLER_PKGS" "$SYNC_INTERVAL" "$MODDIR/disable_filter" </dev/null >/dev/null 2>&1 &
+sleep 1
+PID=$(pidof kfgpctl | head -n1)
+[ -z "$PID" ] && PID=$!
+echo "$PID" > "$PIDFILE"
