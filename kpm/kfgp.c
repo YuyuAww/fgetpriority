@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 KPM_NAME("kfgp");
-KPM_VERSION("0.1.0");
+KPM_VERSION("0.1.1");
 KPM_LICENSE("GPL");
 KPM_AUTHOR("YuyuAww");
 KPM_DESCRIPTION("getpriority UID filter KPM for 4.19 KernelPatch/FolkPatch");
@@ -15,6 +15,7 @@ extern uid_t current_uid(void);
 extern int compat_copy_to_user(void *to, const void *from, int n);
 
 static int (*p_snprintf)(char *buf, unsigned long size, const char *fmt, ...);
+static unsigned long (*p_strlen)(const char *s);
 
 struct pt_regs_min {
     uint64_t regs[31];
@@ -120,8 +121,9 @@ static long kfgp_init(const char *args, const char *event, void *reserved)
 {
     (void)args; (void)event; (void)reserved;
     p_snprintf = (void *)kallsyms_lookup_name("snprintf");
-    if (!p_snprintf) {
-        logke("kfgp: missing snprintf\n");
+    p_strlen = (void *)kallsyms_lookup_name("strlen");
+    if (!p_snprintf || !p_strlen) {
+        logke("kfgp: missing snprintf/strlen\n");
         return -1;
     }
 
@@ -129,15 +131,14 @@ static long kfgp_init(const char *args, const char *event, void *reserved)
     s_setpriority = (void *)kallsyms_lookup_name("__arm64_sys_setpriority");
     s_ioprio_get = (void *)kallsyms_lookup_name("__arm64_sys_ioprio_get");
     if (!s_getpriority || !s_setpriority || !s_ioprio_get) {
-        logke("kfgp: missing sys symbols %llx %llx %llx\n",
-              (uint64_t)s_getpriority, (uint64_t)s_setpriority, (uint64_t)s_ioprio_get);
+        logke("kfgp: missing sys symbols\n");
         return -2;
     }
 
     int e1 = hook_wrap1(s_getpriority, before_getpriority, 0, 0);
     int e2 = hook_wrap1(s_setpriority, before_setpriority, 0, 0);
     int e3 = hook_wrap1(s_ioprio_get, before_ioprio_get, 0, 0);
-    logki("kfgp: init hooks gp=%d sp=%d ig=%d (default disabled)\n", e1, e2, e3);
+    logke("kfgp: init hooks gp=%d sp=%d ig=%d (loaded, default disabled)\n", e1, e2, e3);
     if (e1 || e2 || e3) {
         if (!e1) hook_unwrap_remove(s_getpriority, before_getpriority, 0, 1);
         if (!e2) hook_unwrap_remove(s_setpriority, before_setpriority, 0, 1);
@@ -147,28 +148,38 @@ static long kfgp_init(const char *args, const char *event, void *reserved)
     return 0;
 }
 
+static long reply_to_user(char *out_msg, int outlen, const char *s)
+{
+    if (!out_msg || outlen <= 0 || !s) return -1;
+    unsigned long slen = p_strlen(s) + 1;
+    if (slen > (unsigned long)outlen) slen = (unsigned long)outlen;
+    int copied = compat_copy_to_user(out_msg, s, (int)slen);
+    return copied == (int)slen ? (long)(slen - 1) : -14L;
+}
+
 static long kfgp_ctl0(const char *args, char *out_msg, int outlen)
 {
     if (!args) return -1;
+    char kbuf[128];
     const char *p = args;
     while (*p == ' ') p++;
 
     if (str_starts(p, "status")) {
-        if (out_msg && outlen > 0) {
-            p_snprintf(out_msg, (unsigned long)outlen,
-                       "{\"enabled\":%d,\"rules\":%d,\"hits\":%llu}\n",
-                       g_enabled, g_nrules, (unsigned long long)g_hits);
-        }
-        return 0;
+        p_snprintf(kbuf, sizeof(kbuf),
+                   "{\"enabled\":%d,\"rules\":%d,\"hits\":%llu}",
+                   g_enabled, g_nrules, (unsigned long long)g_hits);
+        return reply_to_user(out_msg, outlen, kbuf);
     }
     if (str_starts(p, "clear")) {
         g_nrules = 0;
+        if (out_msg) reply_to_user(out_msg, outlen, "ok");
         return 0;
     }
     if (str_starts(p, "enable")) {
         p += 6;
         uint32_t v = parse_u32(&p);
         g_enabled = v ? 1 : 0;
+        if (out_msg) reply_to_user(out_msg, outlen, "ok");
         return 0;
     }
     if (str_starts(p, "rule")) {
@@ -179,12 +190,16 @@ static long kfgp_ctl0(const char *args, char *out_msg, int outlen)
         if (t == 0) return -2;
         int n = g_nrules;
         for (int i = 0; i < n; i++) {
-            if (g_rules[i].caller == c && g_rules[i].target == t) return 0;
+            if (g_rules[i].caller == c && g_rules[i].target == t) {
+                if (out_msg) reply_to_user(out_msg, outlen, "dup");
+                return 0;
+            }
         }
         if (n >= MAX_RULES) return -3;
         g_rules[n].caller = c;
         g_rules[n].target = t;
         g_nrules = n + 1;
+        if (out_msg) reply_to_user(out_msg, outlen, "ok");
         return 0;
     }
     return -9;
@@ -198,7 +213,7 @@ static long kfgp_exit(void *reserved)
     if (s_getpriority) hook_unwrap_remove(s_getpriority, before_getpriority, 0, 1);
     if (s_setpriority) hook_unwrap_remove(s_setpriority, before_setpriority, 0, 1);
     if (s_ioprio_get) hook_unwrap_remove(s_ioprio_get, before_ioprio_get, 0, 1);
-    logki("kfgp: exit clean\n");
+    logke("kfgp: exit clean\n");
     return 0;
 }
 
