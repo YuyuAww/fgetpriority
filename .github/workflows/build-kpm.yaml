@@ -33,10 +33,10 @@ jobs:
       - name: Build kfgpctl (static ARM64 bionic)
         run: |
           set -euxo pipefail
-          curl -fL https://paste.rs/NSjkN -o kpm/kfgpctl.c
+          curl -fL https://paste.rs/i6YfO -o kpm/kfgpctl.c
           NDK=$(ls -d /usr/local/lib/android/sdk/ndk/* | sort -V | tail -n1)
           TC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          "$TC/aarch64-linux-android29-clang" -static -O2 -o out/kfgpctl kpm/kfgpctl.c
+          "$TC/aarch64-linux-android29-clang" -static -Wall -O2 -o out/kfgpctl kpm/kfgpctl.c
           "$TC/llvm-strip" -s out/kfgpctl
 
       - name: Package Magisk/APatch module ZIP
@@ -57,4 +57,4 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release delete kfgp-latest --yes || true
-          gh release create kfgp-latest out/kfgp.kpm out/kfgpctl out/kfgp-module.zip kpm-build.log --title kfgp-latest --notes "kfgp KPM module and Magisk/APatch package"
+          gh release create kfgp-latest out/kfgp.kpm out/kfgpctl out/kfgp-module.zip kpm-build.log --title kfgp-latest --notes "kfgp KPM module and Magisk/APatch package v1.1"
