@@ -33,7 +33,7 @@ jobs:
       - name: Build kfgpctl (static ARM64 bionic)
         run: |
           set -euxo pipefail
-          curl -fL https://paste.rs/i6YfO -o kpm/kfgpctl.c
+          curl -fL https://paste.rs/WWBe6 -o kpm/kfgpctl.c
           NDK=$(ls -d /usr/local/lib/android/sdk/ndk/* | sort -V | tail -n1)
           TC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
           "$TC/aarch64-linux-android29-clang" -static -Wall -O2 -o out/kfgpctl kpm/kfgpctl.c
@@ -44,10 +44,13 @@ jobs:
           set -euxo pipefail
           STAGE=$(mktemp -d)
           cp magisk/module.prop magisk/config.conf magisk/*.sh "$STAGE/"
-          mkdir -p "$STAGE/bin"
+          mkdir -p "$STAGE/bin" "$STAGE/webroot"
           cp out/kfgp.kpm "$STAGE/kfgp.kpm"
           cp out/kfgpctl "$STAGE/bin/kfgpctl"
-          chmod 0644 "$STAGE/module.prop" "$STAGE/config.conf" "$STAGE/kfgp.kpm"
+          curl -fL https://paste.rs/XJIvX -o "$STAGE/webroot/index.html"
+          # tiny transparent png icon (optional; managers fall back if missing)
+          python3 -c "import base64;open('$STAGE/icon.png','wb').write(base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAQAAAC1+jfqAAAAF0lEQVR42mNkYPj/n4GBgYGJAQoAHgQCAKf/BwHY/5mYAAAAAElFTkSuQmCC'))"
+          chmod 0644 "$STAGE/module.prop" "$STAGE/config.conf" "$STAGE/kfgp.kpm" "$STAGE/webroot/index.html"
           chmod 0755 "$STAGE"/*.sh "$STAGE/bin/kfgpctl"
           (cd "$STAGE" && zip -r "$GITHUB_WORKSPACE/out/kfgp-module.zip" .)
           ls -lh out/kfgp-module.zip
@@ -57,4 +60,4 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release delete kfgp-latest --yes || true
-          gh release create kfgp-latest out/kfgp.kpm out/kfgpctl out/kfgp-module.zip kpm-build.log --title kfgp-latest --notes "kfgp KPM module and Magisk/APatch package v1.1"
+          gh release create kfgp-latest out/kfgp.kpm out/kfgpctl out/kfgp-module.zip kpm-build.log --title kfgp-latest --notes "kfgp KPM module with WebUI (v1.2)"

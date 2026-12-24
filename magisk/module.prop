@@ -1,6 +1,7 @@
 id=kfgp
 name=kfgp getpriority UID Filter
-version=v1.1.0
-versionCode=2
+version=v1.2.0
+versionCode=3
 author=YuyuAww
-description=KPM getpriority UID visibility filter synced with HMA-OSS hidden list. Multi-caller auto-sync and boot auto-load.
+description=KPM getpriority UID visibility filter with WebUI management and HMA-OSS multi-caller auto-sync.
+webuiIcon=icon.png
