@@ -1,43 +1,73 @@
-# fgetpriority
+# kfgp · getpriority UID Filter (4.19 KernelPatch / FolkPatch KPM Edition)
 
-English | [简体中文](README_zh-CN.md)
+> A KPM (KernelPatch Module) edition derived from the UID-filtering concept of [fgetpriority](https://github.com/Afefegeb/fgetpriority), targeting **ARM64 Linux 4.19 kernels running KernelPatch / APatch / FolkPatch**. It ships as a **standard Magisk/APatch module zip** (including `update-binary` installer entry) with a **built-in WebUI**.
 
-A lightweight ARM64 Linux kernel module (LKM) and KernelSU module for per-caller UID visibility filtering on `getpriority`, `setpriority`, `ioprio_get`, and `ioprio_set`.
+中文说明见 [README_zh-CN.md](README_zh-CN.md)。
 
-## Key Features
+## Overview
 
-- **Per-Caller UID Policy Engine**:
-  - **Blacklist Mode (Default / Recommended)**: hides only explicitly selected applications while keeping all other UIDs untouched.
-  - **Whitelist Mode**: hides third-party applications except preinstalled system apps (optional) and explicitly allowed applications.
-  - **Hide All Mode**: legacy full `[10000, 19999]` hiding for non-self targets.
-  - Supports dynamic unlimited per-caller policy slots (`O(1)` lock-free 2D-compacted bitmap lookup) so every caller can use independent blacklist or whitelist rules with minimal memory overhead.
-- **Consistency & Safe Defaults**:
-  - **SDK Sandbox Exact Host Attribution (`20000..29999`, enabled by default)**: maps SDK sandbox callers directly to their host app (`host_app = appId - 10000`), inheriting the host's exact profile slot / exemption while always allowing queries to the host itself.
-  - **Isolated Process Host Attribution (`90000..99999`, experimental · off by default)**: combines a multi-user-safe lock-free kernel host table (with `app_zygote` live-parent inheritance and fail-safe pass-through for unmapped callers) and a minimal `system_server`-only Zygisk bridge (`zygisk/arm64-v8a.so`) that passively inspects Zygote launch arguments before fork—zero hooks/Seccomp in target apps (immediate `DLCLOSE` on regular apps) and compatible even with strict Zygisk `Enforce DenyList`. Create `/data/adb/fgetpriority/disable_zygisk` to disable the bridge if unused.
-  - Cross-user (`userId !=`) filtering remains opt-in (off by default), and non-app targets stay visible.
-  - Double-buffered shadow state with atomic `TX_BEGIN` / `TX_COMMIT` publishing avoids intermediate states during configuration updates.
-- **Low-Overhead Kernel Hooks**:
-  - **Raw Branch Patching (Primary)**: replaces `bl find_user` inside the four priority syscalls with a zero-exception hook, unwraps Clang CFI/BTI `.cfi_jt` jump-table stubs, supports LTO-outlined wrappers, and performs cache-line-aligned constant-access lookup before delegating to `find_user()`.
-  - **Kprobe Fallback**: automatically falls back to a syscall-scoped `find_user` kprobe (covering both native ARM64 and compat ARM32 syscalls) if raw patching is out of range or unavailable.
-- **HMA-OSS Config Synchronization & Auto-Sync**:
-  - Native `fgp_sync` compiler + zero-polling `inotify` watcher automatically keeps kernel profiles synced whenever local [HMA-OSS](https://github.com/frknkrc44/HMA-OSS) rules (`config.json` / `preset_cache_v2.json`) or installed app UIDs (`/data/system/packages.list`) change, while preserving user manual flags and global hidden overlays (toggleable in WebUI).
-  - Built-in WebUI also supports offline JSON import/paste and live auto-sync status.
-  - Entries manually added to the global **Apps to Hide** list (`hide_pkg` / `hide_uid`) automatically overlay onto all HMA-OSS policy slots.
-- **Clean Control Channel & WebUI**:
-  - Runtime configuration is applied via a root-only register-backed `fgpctl` utility without creating `/proc`, `/sys`, or `/dev` control nodes.
-  - Offline light-theme KernelSU WebUI (`module/webroot/`) with app/UID management, rule simulator, and official KernelSU `updateJson` update checks.
+App-hiding tools such as HMA-OSS hide package names from PackageManager queries, but running processes of hidden apps still expose their UIDs through priority syscalls. Detectors like DuckDetector compare `getpriority` task UIDs against package visibility and flag mismatches (`getpriority UID visibility: Behavior mismatch observed`).
 
-## Usage
+kfgp hooks `__arm64_sys_getpriority`, `__arm64_sys_setpriority`, and `__arm64_sys_ioprio_get` via KernelPatch's official `hook_wrap` API so that configured **caller** apps receive `-ESRCH` when probing hidden **target** UIDs — identical to those UIDs having no running processes.
 
-1. Download the module ZIP from [Releases](https://github.com/Afefegeb/fgetpriority/releases) (covers ARM64 GKI `android12-5.10` through `android17-6.18`), install in KernelSU, and reboot.
-2. Open the module WebUI in KernelSU.
-3. If you use **HMA-OSS**, tap **Read Local HMA-OSS** (or import your exported JSON) to automatically generate per-caller kernel profiles; otherwise select applications directly in **Apps & UIDs** and save.
+### Why KPM instead of LKM (.ko)?
 
-> **Note on OS Privacy Space / Built-in App Hiding**:
-> Applications hidden solely by the operating system's built-in privacy space or system app-hide feature are not recorded in HMA-OSS's `config.json`. If a running app hidden by the system still appears in UID priority queries after importing HMA-OSS, either add it to your HMA-OSS template and re-import, or simply add that app/UID in the WebUI **Apps & UIDs -> Apps to Hide** list—global hidden entries automatically overlay onto all HMA-OSS policy slots.
+On the target 4.19 folkpatch kernel:
+- `CONFIG_KPROBES` is disabled and official LKM releases only cover GKI 5.10–6.18.
+- KernelPatch's loader for ordinary Linux LKMs skips `mod->init` (module appears Live in `/proc/modules`, `insmod` returns 0, init function never runs). Native KPM sections (`.kpm.init`, `.kpm.ctl0`, `.kpm.exit`) load, control, and unload properly via KernelPatch supercalls.
 
-## Credits
+## Features
 
-- [backslashxx](https://github.com/backslashxx) - Initial project owner
-- [KodateMitsuru](https://github.com/KodateMitsuru) - LKM installation script and other indirect contributions
-- [frknkrc44/HMA-OSS](https://github.com/frknkrc44/HMA-OSS) - HMA-OSS preset and configuration reference
+- Per-caller blacklist rules sourced directly from HMA-OSS `config.json` (`scope` + `templates`, blacklist mode).
+- Multiple callers supported simultaneously (`CALLER_PKGS="com.eltavine.duckdetector com.maple.detect"`), each filtered against its own HMA-OSS hidden app list.
+- Only UIDs with currently running processes are added to rules. A background daemon refreshes rules every `SYNC_INTERVAL` seconds (default 15s).
+- Standard module zip layout with `META-INF/com/google/android/update-binary`, `updater-script`, `module.prop`, boot scripts, and clean KPM unload on uninstall.
+- Built-in WebUI (`webroot/index.html`) using the standard single-string `ksu.exec(cmd)` bridge for status, caller list management, and toggles.
+
+## Module Package Layout
+
+```text
+kfgp-module.zip
+├── META-INF/com/google/android/{update-binary, updater-script}
+├── customize.sh
+├── module.prop                  # No upstream updateJson (prevents accidental GKI update)
+├── config.conf
+├── post-fs-data.sh              # Loads KPM early (filter initially disabled)
+├── service.sh                   # Starts background sync daemon via setsid
+├── action.sh                    # Immediate rule sync + status printout
+├── uninstall.sh                 # Stops daemon, disables filter, unloads KPM
+├── kfgp.kpm                     # KernelPatch module binary
+├── bin/kfgpctl                  # Static ARM64 control & sync binary
+├── icon.png
+└── webroot/index.html           # WebUI page
+```
+
+## Installation
+
+1. Download `kfgp-module.zip` from the `kfgp-latest` GitHub Release.
+2. Install it from your KernelPatch/FolkPatch/APatch manager's module screen ("Install from local").
+3. Reboot to run boot scripts cleanly (or run `/data/adb/modules/kfgp/service.sh` manually).
+4. HMA-OSS is expected at `/data/misc/hide_my_applist_*/config.json` for automatic hidden-list sync.
+
+## Configuration
+
+Edit `/data/adb/modules/kfgp/config.conf` or use the WebUI:
+
+```sh
+CALLER_PKGS="com.eltavine.duckdetector com.maple.detect"
+SYNC_INTERVAL=15
+```
+
+- Temporary disable flag: `touch /data/adb/modules/kfgp/disable_filter` (stops daemon from re-enabling filtering); `rm` it to resume.
+- CLI tool: `/data/adb/modules/kfgp/bin/kfgpctl` (`load|unload|status|enable|rule|clear|sync|daemon`).
+
+## Build
+
+GitHub Actions (`.github/workflows/build-kpm.yaml`) compiles `kpm/kfgp.c` against KernelPatch headers (`-nostdinc -fno-pic -fno-pie`), builds `kpm/kfgpctl.c` as a static ARM64 Android binary via the runner's NDK, packages `magisk/` into `kfgp-module.zip`, and uploads it to the `kfgp-latest` release.
+
+## Credits & License
+
+- Original fgetpriority concept: backslashxx, Afefegeb
+- KernelPatch & KPM infrastructure: bmax121, APatch / FolkPatch
+- KPM port, sync daemon & WebUI: YuyuAww
+- License: GPL-2.0
