@@ -1,0 +1,59 @@
+name: Build kfgp KPM
+on:
+  push:
+    branches: [ master ]
+    paths:
+      - 'kpm/**'
+      - '.github/workflows/build-kpm.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build KPM and tool
+        run: |
+          set -euxo pipefail
+          exec > >(tee kpm-build.log) 2>&1
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+          git clone --depth 1 https://github.com/bmax121/KernelPatch.git /tmp/KernelPatch
+          KP=/tmp/KernelPatch
+          INCS="-I$KP/kernel/include -I$KP/kernel/patch/include -I$KP/kernel/linux/include -I$KP/kernel/linux/arch/arm64/include -I$KP/kernel/linux/tools/arch/arm64/include"
+          FLAGS="-nostdinc -fno-builtin -fno-common -fno-pic -fno-PIC -fno-pie -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-exceptions -fno-jump-tables -fno-tree-switch-conversion -std=gnu11 -O2"
+          mkdir -p out
+          aarch64-linux-gnu-gcc $FLAGS $INCS -Tkpm/kpm.lds -c kpm/kfgp.c -o out/kfgp.o
+          aarch64-linux-gnu-gcc -nostdlib -r -o out/kfgp.kpm out/kfgp.o
+          echo '=== undefined symbols ==='
+          aarch64-linux-gnu-nm -u out/kfgp.kpm
+          python3 - <<'PY'
+          import subprocess
+          out=subprocess.check_output(['aarch64-linux-gnu-nm','-u','out/kfgp.kpm']).decode().splitlines()
+          syms={l.split()[-1] for l in out if l.strip()}
+          allowed={'hook_wrap','hook_unwrap_remove','printk','compat_copy_to_user','current_uid','kallsyms_lookup_name'}
+          bad=syms-allowed
+          print('undef set',syms,'bad',bad)
+          assert not bad, f'unexpected undefined symbols: {bad}'
+          PY
+          aarch64-linux-gnu-readelf -S out/kfgp.kpm | grep -E '\.kpm|\.text'
+
+      - name: Build kfgpctl (static ARM64 bionic)
+        run: |
+          set -euxo pipefail
+          NDK=$(ls -d /usr/local/lib/android/sdk/ndk/* | sort -V | tail -n1)
+          TC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "$TC/aarch64-linux-android29-clang" -static -O2 -o out/kfgpctl kpm/kfgpctl.c
+          "$TC/llvm-strip" -s out/kfgpctl
+          file out/kfgpctl || true
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete kfgp-latest --yes || true
+          gh release create kfgp-latest out/kfgp.kpm out/kfgpctl kpm-build.log --title kfgp-latest --notes "kfgp KPM module and control tool"
