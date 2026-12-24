@@ -2,8 +2,6 @@ name: Build kfgp KPM Module
 on:
   push:
     branches: [ master ]
-    tags:
-      - 'v*'
     paths-ignore:
       - 'README.md'
       - 'README_zh-CN.md'
@@ -35,7 +33,6 @@ jobs:
           mkdir -p out
           aarch64-linux-gnu-gcc $FLAGS $INCS -Tkpm/kpm.lds -c kpm/kfgp.c -o out/kfgp.o
           aarch64-linux-gnu-gcc -nostdlib -r -o out/kfgp.kpm out/kfgp.o
-          aarch64-linux-gnu-nm -u out/kfgp.kpm
 
       - name: Build kfgpctl (static ARM64)
         run: |
@@ -55,7 +52,6 @@ jobs:
           cp out/kfgpctl "$STAGE/bin/kfgpctl"
           python3 -c "import base64;open('$STAGE/icon.png','wb').write(base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAQAAAC1+jfqAAAAF0lEQVR42mNkYPj/n4GBgYGJAQoAHgQCAKf/BwHY/5mYAAAAAElFTkSuQmCC'))"
 
-          # Guard: META-INF installer scripts MUST exist before packing
           test -f "$STAGE/META-INF/com/google/android/update-binary"
           test -f "$STAGE/META-INF/com/google/android/updater-script"
 
@@ -78,23 +74,20 @@ jobs:
           PY
           ls -lh out/kfgp-module.zip
 
-      - name: Upload to kfgp-latest release
+      - name: Upload to GitHub Releases (v1.3.0 and kfgp-latest)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          NOTES="Standard Magisk/APatch module package (includes META-INF update-binary installer, WebUI, multi-caller HMA-OSS auto-sync). For KernelPatch / FolkPatch on ARM64 (KPM support). SHA256: $(sha256sum out/kfgp-module.zip | awk '{print $1}')"
+
           gh release delete kfgp-latest --yes || true
           gh release create kfgp-latest out/kfgp-module.zip out/kfgp.kpm out/kfgpctl \
             --title "kfgp-latest (v1.3.0)" \
-            --notes "kfgp KPM module v1.3.0 (Magisk/APatch package with META-INF installer & WebUI)." \
-            --latest=false
+            --notes "$NOTES"
 
-      - name: Upload to versioned tag release (v*)
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          TAG="${GITHUB_REF#refs/tags/}"
-          gh release delete "$TAG" --yes || true
-          gh release create "$TAG" out/kfgp-module.zip out/kfgp.kpm out/kfgpctl \
-            --title "$TAG - kfgp KPM UID Filter" \
-            --notes "Standard Magisk/APatch module package (includes META-INF installer, WebUI, multi-caller HMA-OSS sync). Target: KernelPatch / FolkPatch on ARM64 4.19+ (KPM support)."
+          gh release delete v1.3.0 --yes || true
+          gh release create v1.3.0 out/kfgp-module.zip out/kfgp.kpm out/kfgpctl \
+            --target "$GITHUB_SHA" \
+            --title "v1.3.0 - kfgp KPM getpriority UID Filter" \
+            --notes "$NOTES" \
+            --latest
