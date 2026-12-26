@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>kfgp 管理</title>
+<style>
+:root { color-scheme: light; }
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+body { margin: 0; font-family: system-ui, -apple-system, "PingFang SC", sans-serif; background: #f5f6f8; color: #1c1c1e; padding: 14px; }
+h1 { font-size: 19px; margin: 4px 0 12px; }
+.card { background: #fff; border-radius: 14px; padding: 14px 16px; margin-bottom: 12px; box-shadow: 0 1px 3px rgba(0,0,0,.06); }
+.card h2 { font-size: 15px; margin: 0 0 10px; display: flex; justify-content: space-between; align-items: center; }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 0; border-bottom: 1px solid #f0f0f3; }
+.row:last-child { border-bottom: none; }
+.muted { color: #8e8e93; font-size: 12px; }
+.badge { font-size: 12px; padding: 2px 8px; border-radius: 99px; background: #e8f7ee; color: #14843c; }
+.badge.off { background: #fdecec; color: #c02828; }
+button { border: none; background: #2f6fed; color: #fff; border-radius: 9px; padding: 8px 14px; font-size: 13px; cursor: pointer; }
+button.sec { background: #eceef2; color: #1c1c1e; }
+button.danger { background: #fdecec; color: #c02828; }
+button:active { opacity: .8; }
+.btnrow { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+input[type=number], select { border: 1px solid #ddd; border-radius: 8px; padding: 6px 8px; font-size: 14px; background: #fff; }
+select { width: 100%; margin-top: 8px; padding: 9px; }
+.caller-item { display: flex; justify-content: space-between; align-items: center; background: #f7f8fa; border-radius: 8px; padding: 8px 10px; margin-top: 6px; }
+.caller-item code { font-size: 12px; }
+pre { background: #f4f4f6; border-radius: 8px; padding: 10px; font-size: 11px; white-space: pre-wrap; word-break: break-all; max-height: 180px; overflow: auto; margin: 8px 0 0; }
+label.lbl { font-size: 13px; }
+</style>
+</head>
+<body>
+<h1>kfgp · getpriority UID 过滤</h1>
+
+<div class="card">
+  <h2>运行状态 <span id="stBadge" class="badge">加载中</span></h2>
+  <div class="row"><span class="muted">KPM 模块</span><span id="loadedTxt">-</span></div>
+  <div class="row"><span class="muted">过滤开关</span><span id="enTxt">-</span></div>
+  <div class="row"><span class="muted">当前规则数 / 命中次数</span><span id="rulesTxt">-</span></div>
+  <div class="row"><span class="muted">后台守护进程</span><span id="daemonTxt">-</span></div>
+  <div class="btnrow">
+    <button onclick="toggleEnable()" id="toggleBtn">开启过滤</button>
+    <button class="sec" onclick="refreshAll()">刷新状态</button>
+  </div>
+</div>
+
+<div class="card">
+  <h2>过滤的调用者应用（谁查不到这些 UID）</h2>
+  <div class="muted">规则会按每个应用在 HMA-OSS 中各自的隐藏名单分别过滤。</div>
+  <div id="callerList"></div>
+  <select id="pkgSelect"></select>
+  <div class="btnrow">
+    <button class="sec" onclick="addSelected()">+ 添加所选应用</button>
+    <input type="text" id="manualPkg" placeholder="或手动输入包名" style="flex:1;min-width:150px;border:1px solid #ddd;border-radius:8px;padding:7px;font-size:13px;">
+    <button class="sec" onclick="addManual()">添加</button>
+  </div>
+</div>
+
+<div class="card">
+  <h2>同步与开关设置</h2>
+  <div class="row">
+    <label class="lbl" for="intervalInput">自动同步间隔（秒）</label>
+    <input type="number" id="intervalInput" min="5" max="600" style="width:90px">
+  </div>
+  <div class="btnrow">
+    <button onclick="saveConfig(true)">保存并重启守护</button>
+    <button class="sec" onclick="syncNow()">立即同步规则</button>
+    <button class="danger" id="disableFilterBtn" onclick="toggleDisableFlag()">临时停用过滤</button>
+  </div>
+</div>
+
+<div class="card">
+  <h2>日志 / 执行结果</h2>
+  <pre id="logBox">就绪</pre>
+</div>
+
+<script>
+const MODDIR = '/data/adb/modules/kfgp';
+const CTL = MODDIR + '/bin/kfgpctl';
+let callers = [];
+let intervalSec = 15;
+
+function execSh(cmd, args = []) {
+  return new Promise((resolve) => {
+    if (typeof window.ksu === 'undefined' || !window.ksu.exec) {
+      resolve({ errno: -1, stdout: '', stderr: 'ksu 接口不可用（请在模块管理器的 WebUI 中打开）' });
+      return;
+    }
+    const sq = (s) => "'" + String(s).replace(/'/g, "'\\''") + "'";
+    const fullCmd = [cmd].concat(args.map(sq)).map((v, i) => i === 0 ? sq(cmd) : v).join(' ');
+    try {
+      const out = window.ksu.exec(fullCmd);
+      if (typeof out === 'string') {
+        resolve({ errno: 0, stdout: out, stderr: '' });
+        return;
+      }
+      const cb = 'cb_' + Date.now() + '_' + Math.floor(Math.random() * 1e6);
+      window[cb] = (a, b, c) => {
+        delete window[cb];
+        if (typeof a === 'object' && a !== null) resolve(a);
+        else resolve({ errno: a || 0, stdout: b || '', stderr: c || '' });
+      };
+      window.ksu.exec(fullCmd, '{}', cb);
+    } catch (e) {
+      resolve({ errno: -2, stdout: '', stderr: String(e) });
+    }
+  });
+}
+async function sh(script) {
+  const r = await execSh('/system/bin/sh', ['-c', script]);
+  return r;
+}
+function log(t) {
+  document.getElementById('logBox').textContent =
+    new Date().toLocaleTimeString() + '  ' + t + '\n' + document.getElementById('logBox').textContent;
+}
+
+async function readConfig() {
+  const r = await sh(`cat ${MODDIR}/config.conf 2>/dev/null`);
+  const s = r.stdout || '';
+  let pkgs = [];
+  const mPkgs = s.match(/CALLER_PKGS\s*=\s*"([^"]*)"/) || s.match(/CALLER_PKGS\s*=\s*'([^']*)'/) || s.match(/CALLER_PKGS\s*=\s*([^\n]+)/);
+  const mOne = s.match(/CALLER_PKG\s*=\s*([^\n"]+)/);
+  if (mPkgs) pkgs = mPkgs[1].trim().split(/\s+/).filter(Boolean);
+  else if (mOne) pkgs = mOne[1].trim().split(/\s+/).filter(Boolean);
+  const mInt = s.match(/SYNC_INTERVAL\s*=\s*(\d+)/);
+  intervalSec = mInt ? parseInt(mInt[1], 10) : 15;
+  if (!pkgs.length) pkgs = ['com.eltavine.duckdetector'];
+  callers = pkgs;
+  document.getElementById('intervalInput').value = intervalSec;
+  renderCallers();
+}
+
+function renderCallers() {
+  const box = document.getElementById('callerList');
+  if (!callers.length) {
+    box.innerHTML = '<div class="muted" style="padding:6px 0">尚未添加应用</div>';
+    return;
+  }
+  box.innerHTML = '';
+  callers.forEach((p, i) => {
+    const div = document.createElement('div');
+    div.className = 'caller-item';
+    const c = document.createElement('code'); c.textContent = p;
+    const btn = document.createElement('button'); btn.className = 'danger'; btn.textContent = '移除';
+    btn.onclick = () => { callers.splice(i, 1); renderCallers(); };
+    div.appendChild(c); div.appendChild(btn);
+    box.appendChild(div);
+  });
+}
+
+async function loadPackages() {
+  let list = [];
+  try {
+    if (window.ksu && window.ksu.listPackages) {
+      list = JSON.parse(window.ksu.listPackages('all'));
+    }
+  } catch (e) {}
+  if (!Array.isArray(list) || !list.length) {
+    const r = await sh("pm list packages -u | sed 's/^package://'");
+    list = (r.stdout || '').split('\n').map(s => s.trim()).filter(Boolean);
+  }
+  list.sort();
+  const sel = document.getElementById('pkgSelect');
+  sel.innerHTML = '';
+  const pref = ['com.maple.detect', 'com.eltavine.duckdetector'];
+  const ordered = pref.filter(p => list.includes(p)).concat(list.filter(p => !pref.includes(p)));
+  ordered.forEach(p => {
+    const o = document.createElement('option');
+    o.value = p; o.textContent = p;
+    sel.appendChild(o);
+  });
+  const mi = ordered.indexOf('com.maple.detect');
+  if (mi >= 0) sel.selectedIndex = mi;
+}
+
+async function refreshStatus() {
+  const r = await sh(`D=$(cat /dev/.kfgp_daemon.pid 2>/dev/null); DAEMON=no; [ -n "$D" ] && kill -0 "$D" 2>/dev/null && DAEMON=yes; FLAG=$([ -f ${MODDIR}/disable_filter ] && echo yes || echo no); ST=$(${CTL} status 2>/dev/null); echo "$DAEMON|$FLAG|$ST"`);
+  const parts = (r.stdout || '').trim().split('|');
+  const daemon = parts[0] === 'yes';
+  const flag = parts[1] === 'yes';
+  let st = {};
+  try { st = JSON.parse((parts.slice(2).join('|') || '{}').trim()); } catch (e) {}
+
+  document.getElementById('loadedTxt').textContent = st.loaded === false ? '未加载' : '已加载';
+  const en = flag ? false : (st.enabled === 1);
+  const badge = document.getElementById('stBadge');
+  badge.textContent = flag ? '临时停用' : (en ? '过滤中' : '已关闭');
+  badge.className = 'badge' + (en ? '' : ' off');
+  document.getElementById('enTxt').textContent = flag ? '被 disable_filter 临时关闭' : (st.enabled === 1 ? '开启' : '关闭');
+  document.getElementById('rulesTxt').textContent = (st.rules != null ? st.rules : '-') + ' / ' + (st.hits != null ? st.hits : '-');
+  document.getElementById('daemonTxt').textContent = daemon ? ('运行中 (PID ' + (await sh('cat /dev/.kfgp_daemon.pid 2>/dev/null')).stdout.trim() + ')') : '未运行';
+  document.getElementById('toggleBtn').textContent = (st.enabled === 1 && !flag) ? '关闭过滤' : '开启过滤';
+  document.getElementById('disableFilterBtn').textContent = flag ? '恢复自动同步（删除停用标记）' : '临时停用过滤';
+}
+
+async function refreshAll() { await refreshStatus(); }
+
+async function toggleEnable() {
+  const flagR = await sh(`[ -f ${MODDIR}/disable_filter ] && echo yes || echo no`);
+  if (flagR.stdout.trim() === 'yes') {
+    await sh(`rm -f ${MODDIR}/disable_filter`);
+    log('已移除临时停用标记，恢复过滤');
+  } else {
+    const st = await sh(`${CTL} status`);
+    if (st.stdout.includes('"enabled":1')) {
+      await sh(`${CTL} enable 0; touch ${MODDIR}/disable_filter`);
+      log('已关闭过滤（守护不会自动重开）');
+    } else {
+      await sh(`${CTL} enable 1`);
+      log('已开启过滤');
+    }
+  }
+  await refreshStatus();
+}
+
+async function toggleDisableFlag() {
+  const r = await sh(`if [ -f ${MODDIR}/disable_filter ]; then rm -f ${MODDIR}/disable_filter && echo removed; else touch ${MODDIR}/disable_filter && echo touched; fi`);
+  log('临时停用标记: ' + r.stdout.trim());
+  await refreshStatus();
+}
+
+async function restartDaemon() {
+  await sh(`
+    for P in $(pidof kfgpctl); do kill "$P" 2>/dev/null; done
+    rm -f /dev/.kfgp_daemon.pid
+    sleep 1
+    sh ${MODDIR}/service.sh
+  `);
+  log('守护已按最新配置重启');
+}
+
+async function saveConfig(restart) {
+  const v = parseInt(document.getElementById('intervalInput').value || '15', 10);
+  if (isNaN(v) || v < 5) { log('同步间隔不能小于 5 秒'); return; }
+  intervalSec = v;
+  const pkgsStr = callers.join(' ');
+  const cfg = `CALLER_PKGS="${pkgsStr}"\nSYNC_INTERVAL=${intervalSec}\n`;
+  const b64 = btoa(unescape(encodeURIComponent(cfg)));
+  await sh(`echo '${b64}' | base64 -d > ${MODDIR}/config.conf.tmp && mv ${MODDIR}/config.conf.tmp ${MODDIR}/config.conf && chmod 0644 ${MODDIR}/config.conf`);
+  log('配置已写入:\n' + cfg);
+  if (restart) {
+    await restartDaemon();
+    await sh(`${CTL} sync ${pkgsStr}`);
+  }
+  await refreshStatus();
+}
+
+async function syncNow() {
+  if (!callers.length) { log('请先添加至少一个调用者应用'); return; }
+  const r = await sh(`${CTL} sync ${callers.join(' ')} && ${CTL} status`);
+  log('立即同步完成:\n' + r.stdout + (r.stderr || ''));
+  await refreshStatus();
+}
+
+function addSelected() {
+  const p = document.getElementById('pkgSelect').value;
+  if (p && !callers.includes(p)) callers.push(p);
+  renderCallers();
+}
+function addManual() {
+  const p = document.getElementById('manualPkg').value.trim();
+  if (p && !callers.includes(p)) { callers.push(p); renderCallers(); document.getElementById('manualPkg').value = ''; }
+}
+
+(async function init() {
+  await readConfig();
+  await loadPackages();
+  await refreshStatus();
+})();
+</script>
+</body>
+</html>

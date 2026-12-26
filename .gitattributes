@@ -1,2 +1,2 @@
 # Exclude WebUI frontend assets from GitHub repository language stats
-module/webroot/** linguist-vendored
+magisk/webroot/** linguist-vendored
