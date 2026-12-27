@@ -324,41 +324,34 @@
     toastTimer = setTimeout(() => el.classList.remove("show"), 2400);
   }
 
-  // Standard KernelSU WebUI exec wrapper
+  // WebUI exec wrapper: supports both the standard KernelSU async callback API
+  // exec(cmd, options, callback) and FolkPatch's synchronous exec(cmd).
+  // IMPORTANT: FolkPatch's synchronous exec returns only the LAST stdout line,
+  // so all data returned to this page is single-line prefixed/base64 encoded.
   let cbSeq = 0;
-  function ksuExec(cmd) {
-    if (!window.ksu || typeof window.ksu.exec !== "function") {
-      return Promise.reject(new Error("NO_KSU"));
-    }
+  let execModePromise = null;
+
+  function ksuAsyncCall(cmd, timeoutMs) {
     return new Promise((resolve) => {
-      // FolkPatch / some WebUI hosts expose a synchronous single-argument exec.
-      try {
-        const out = window.ksu.exec(cmd);
-        if (typeof out === "string") {
-          resolve({ errno: 0, stdout: out, stderr: "" });
-          return;
-        }
-        if (out && typeof out === "object" && (out.stdout != null || out.stderr != null || out.errno != null)) {
-          resolve({
-            errno: Number(out.errno) || 0,
-            stdout: String(out.stdout || ""),
-            stderr: String(out.stderr || "")
-          });
-          return;
-        }
-        if (typeof out === "number") {
-          resolve({ errno: Number(out) || 0, stdout: "", stderr: "" });
-          return;
-        }
-      } catch (_) {}
-      const cbName = `__fgp_cb_${Date.now()}_${++cbSeq}`;
+      if (!window.ksu || typeof window.ksu.exec !== "function") {
+        resolve({ errno: -1, stdout: "", stderr: "NO_KSU" });
+        return;
+      }
+      const cbName = `__kfgp_cb_${Date.now()}_${++cbSeq}`;
+      let done = false;
+      let timer = null;
+      const finish = (v) => {
+        if (done) return;
+        done = true;
+        if (timer) clearTimeout(timer);
+        try { delete window[cbName]; } catch (_) { window[cbName] = undefined; }
+        resolve(v);
+      };
+      if (timeoutMs) {
+        timer = setTimeout(() => finish({ errno: -2, stdout: "", stderr: "TIMEOUT" }), timeoutMs);
+      }
       window[cbName] = (errno, stdout, stderr) => {
-        try {
-          delete window[cbName];
-        } catch (_) {
-          window[cbName] = undefined;
-        }
-        resolve({
+        finish({
           errno: Number(errno) || 0,
           stdout: String(stdout || ""),
           stderr: String(stderr || "")
@@ -367,10 +360,101 @@
       try {
         window.ksu.exec(cmd, "{}", cbName);
       } catch (e) {
-        delete window[cbName];
-        resolve({ errno: 1, stdout: "", stderr: String(e) });
+        finish({ errno: 1, stdout: "", stderr: String(e) });
       }
     });
+  }
+
+  function ksuSyncCall(cmd) {
+    try {
+      const out = window.ksu.exec(cmd);
+      if (typeof out === "string") return { errno: 0, stdout: out, stderr: "" };
+      if (typeof out === "number") return { errno: Number(out) || 0, stdout: "", stderr: "" };
+      if (out && typeof out === "object" && (out.stdout != null || out.stderr != null || out.errno != null)) {
+        return {
+          errno: Number(out.errno) || 0,
+          stdout: String(out.stdout || ""),
+          stderr: String(out.stderr || "")
+        };
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function detectExecMode() {
+    if (execModePromise) return execModePromise;
+    execModePromise = (async () => {
+      if (!window.ksu || typeof window.ksu.exec !== "function") return "none";
+      // 1) Standard async exec(cmd, options, callback)
+      const probe = await ksuAsyncCall("echo __KFG_SYNC_PROBE__", 300);
+      if (probe && probe.stdout && probe.stdout.indexOf("__KFG_SYNC_PROBE__") >= 0) {
+        return "async";
+      }
+      // 2) FolkPatch synchronous exec(cmd) returning the last stdout line
+      const syncOut = ksuSyncCall("echo __KFG_SYNC_PROBE__");
+      if (syncOut && syncOut.stdout && syncOut.stdout.indexOf("__KFG_SYNC_PROBE__") >= 0) {
+        return "sync";
+      }
+      // Fall back to the standard async API
+      return "async";
+    })();
+    return execModePromise;
+  }
+
+  async function ksuExec(cmd) {
+    if (!window.ksu || typeof window.ksu.exec !== "function") {
+      throw new Error("NO_KSU");
+    }
+    const mode = await detectExecMode();
+    if (mode === "sync") {
+      const r = ksuSyncCall(cmd);
+      return r || { errno: 1, stdout: "", stderr: "sync exec failed" };
+    }
+    return ksuAsyncCall(cmd, 0);
+  }
+
+  function b64ToText(b64) {
+    try {
+      const clean = String(b64 || "").replace(/\s+/g, "");
+      if (!clean) return "";
+      const bin = atob(clean);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      if (typeof TextDecoder !== "undefined") return new TextDecoder("utf-8").decode(bytes);
+      let out = "";
+      for (let i = 0; i < bytes.length; i++) out += String.fromCharCode(bytes[i]);
+      return out;
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function markedB64Output(stdout, marker) {
+    const lines = String(stdout || "").split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (lines[i].indexOf(marker) === 0) return b64ToText(lines[i].slice(marker.length));
+    }
+    return null;
+  }
+
+  // Run a command and obtain its exit code even on sync exec bridges that only
+  // return the last output line (the KFGRC marker is printed last).
+  async function kfgpRunRc(cmd) {
+    const wrapped = `{ ${cmd}; }; __kfgp_rc=$?; echo "__KFGRC__:$__kfgp_rc"`;
+    const res = await ksuExec(wrapped);
+    let rc = Number.isFinite(res.errno) ? res.errno : 1;
+    let stdout = String(res.stdout || "");
+    const lines = stdout.split(/\r?\n/);
+    const last = lines.map((x) => x.trim()).filter(Boolean).pop() || "";
+    const m = last.match(/^__KFGRC__:(-?\d+)$/);
+    if (m) {
+      rc = parseInt(m[1], 10);
+      const idx = stdout.lastIndexOf(last);
+      stdout = stdout.slice(0, idx);
+    }
+    return { rc, stdout, stderr: String(res.stderr || "") };
   }
 
   function cloneConfig(src) {
@@ -1142,67 +1226,93 @@
     renderControlsFromConfig();
   }
 
-  async function refreshAll() {
-    const btn = $("refreshBtn");
-    btn.classList.add("spinning");
+  let lastAppsLoad = 0;
+
+  function parseAppsText(text) {
+    return String(text || "")
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const [pkg, uidStr, sysStr] = line.split("\t");
+        return { pkg: pkg || "", uid: parseInt(uidStr, 10) || 0, isSystem: sysStr === "1" };
+      })
+      .filter((a) => a.pkg && a.uid >= 10000 && a.uid <= 19999);
+  }
+
+  async function loadAppsList() {
     try {
-      const [stRes, cfgRes, appsRes, hmaRes, watchRes] = await Promise.all([
-        ksuExec(`sh "${SYNC_SH}" status`),
-        ksuExec(`sh "${SYNC_SH}" read-config`),
-        ksuExec(`sh "${SYNC_SH}" list-apps`),
-        ksuExec(`sh "${SYNC_SH}" find-hma`),
-        ksuExec(`sh "${SYNC_SH}" hma-status`)
-      ]);
+      const res = await ksuExec(`sh "${SYNC_SH}" list-apps-b64`);
+      const text = markedB64Output(res.stdout, "KFGAPPS:");
+      if (text !== null) {
+        apps = parseAppsText(text);
+        lastAppsLoad = Date.now();
+      }
+    } catch (_) {}
+    renderAppList();
+  }
+
+  async function refreshAll(opts) {
+    opts = opts || {};
+    const btn = $("refreshBtn");
+    if (btn && !opts.silent) btn.classList.add("spinning");
+    try {
+      const snapRes = await ksuExec(`sh "${SYNC_SH}" webui-snapshot`);
+      const lines = String(snapRes.stdout || "").split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+      let snap = null;
+      for (let i = lines.length - 1; i >= 0; i--) {
+        if (lines[i].charAt(0) === "{") {
+          try { snap = JSON.parse(lines[i]); break; } catch (_) {}
+        }
+      }
+      if (!snap) throw new Error("snapshot unavailable: " + (snapRes.stderr || snapRes.stdout || "empty"));
 
       isDemo = false;
       $("demoBanner").classList.add("hidden");
 
-      try {
-        statusData = JSON.parse(stRes.stdout.trim());
-      } catch (_) {
-        statusData = { kernel: { active: false, backend: "none" }, counts: { hide: 0, allow: 0, scope: 0, exempt: 0, bound: 0, profiles: 0 } };
+      statusData = snap.status && snap.status.kernel
+        ? snap.status
+        : { kernel: { active: false, backend: "none" }, counts: { hide: 0, allow: 0, scope: 0, exempt: 0, bound: 0, profiles: 0 } };
+      hmaEnv = snap.hmaEnv || { found: false, dir: "", hasConfig: false, hasPresetCache: false };
+      hmaWatchState = snap.watch || { running: false, pid: 0, auto_sync: false, state: null };
+
+      const cfgText = snap.configB64 ? b64ToText(snap.configB64) : "";
+      if (cfgText.trim()) {
+        config = parseConfigText(cfgText);
+        savedConfigSnapshot = cloneConfig(config);
+        setDirty(false);
       }
 
-      try {
-        hmaEnv = JSON.parse(hmaRes.stdout.trim());
-      } catch (_) {
-        hmaEnv = { found: false, dir: "", hasConfig: false, hasPresetCache: false };
+      if (!opts.light) {
+        try {
+          const appsRes = await ksuExec(`sh "${SYNC_SH}" list-apps-b64`);
+          const appsText = markedB64Output(appsRes.stdout, "KFGAPPS:");
+          if (appsText !== null) {
+            apps = parseAppsText(appsText);
+            lastAppsLoad = Date.now();
+          }
+        } catch (_) {}
+      } else if (apps.length === 0 && Date.now() - lastAppsLoad > 15000) {
+        try {
+          const appsRes = await ksuExec(`sh "${SYNC_SH}" list-apps-b64`);
+          const appsText = markedB64Output(appsRes.stdout, "KFGAPPS:");
+          if (appsText !== null) {
+            apps = parseAppsText(appsText);
+            lastAppsLoad = Date.now();
+          }
+        } catch (_) {}
       }
 
-      try {
-        hmaWatchState = JSON.parse(watchRes.stdout.trim());
-      } catch (_) {
-        hmaWatchState = { running: false, pid: 0, auto_sync: false, state: null };
-      }
-
-      config = parseConfigText(cfgRes.stdout);
-      savedConfigSnapshot = cloneConfig(config);
-
-      apps = appsRes.stdout
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter(Boolean)
-        .map((line) => {
-          const [pkg, uidStr, sysStr] = line.split("\t");
-          return {
-            pkg: pkg || "",
-            uid: parseInt(uidStr, 10) || 0,
-            isSystem: sysStr === "1"
-          };
-        })
-        .filter((a) => a.pkg && a.uid >= 10000 && a.uid <= 19999);
-
-      setDirty(false);
       renderStatus();
       renderControlsFromConfig();
     } catch (e) {
       if (e && e.message === "NO_KSU") {
         loadMockData();
-      } else {
+      } else if (!opts.silent) {
         showToast(String(e));
       }
     } finally {
-      btn.classList.remove("spinning");
+      if (btn) btn.classList.remove("spinning");
     }
   }
 
@@ -1228,33 +1338,18 @@
 
     const newlyEnabledAuto = !!config.hma_auto_sync && (!savedConfigSnapshot || !savedConfigSnapshot.hma_auto_sync);
     const postCmd = newlyEnabledAuto
-      ? `if sh "${SYNC_SH}" hma-sync --force >/dev/null 2>&1 || sh "${SYNC_SH}" apply; then sh "${SYNC_SH}" watch-ensure; else exit 1; fi`
-      : `sh "${SYNC_SH}" apply && sh "${SYNC_SH}" watch-ensure`;
+      ? `if sh "${SYNC_SH}" hma-sync --force >/dev/null 2>&1 || sh "${SYNC_SH}" apply 2>&1; then sh "${SYNC_SH}" watch-ensure 2>&1; else exit 1; fi`
+      : `sh "${SYNC_SH}" apply 2>&1 && sh "${SYNC_SH}" watch-ensure 2>&1`;
     const tmpConf = `${CONF_FILE}.webui.$$`;
     const cmd = `mkdir -p /data/adb/kfgp && cat <<'__FGP_CONF_EOF__' > "${tmpConf}"\n${text}__FGP_CONF_EOF__\nchmod 0600 "${tmpConf}" && mv -f "${tmpConf}" "${CONF_FILE}" && (${postCmd})`;
-    const res = await ksuExec(cmd);
-    if (res.errno === 0) {
+    const res = await kfgpRunRc(cmd);
+    if (res.rc === 0) {
       savedConfigSnapshot = cloneConfig(config);
       setDirty(false);
       showToast(t("toast_applied"));
-      if (newlyEnabledAuto) {
-        await refreshAll();
-      } else {
-        const [stRes, watchRes] = await Promise.all([
-          ksuExec(`sh "${SYNC_SH}" status`),
-          ksuExec(`sh "${SYNC_SH}" hma-status`)
-        ]);
-        try {
-          statusData = JSON.parse(stRes.stdout.trim());
-          renderStatus();
-        } catch (_) {}
-        try {
-          hmaWatchState = JSON.parse(watchRes.stdout.trim());
-          renderHmaPanel();
-        } catch (_) {}
-      }
+      await refreshAll({ light: true, silent: true });
     } else {
-      showToast(t("toast_apply_err") + (res.stderr || res.stdout || `code ${res.errno}`));
+      showToast(t("toast_apply_err") + (res.stderr || res.stdout || `code ${res.rc}`));
     }
   }
 
@@ -1267,7 +1362,7 @@
     });
 
     // Refresh
-    $("refreshBtn").addEventListener("click", refreshAll);
+    $("refreshBtn").addEventListener("click", () => refreshAll());
 
     // Tabs
     document.querySelectorAll(".tab-item").forEach((btn) => {
@@ -1281,6 +1376,9 @@
         document.querySelectorAll(".tab-panel").forEach((p) => {
           p.classList.toggle("active", p.id === `tab-${target}`);
         });
+        if (target === "apps" && !isDemo && (apps.length === 0 || Date.now() - lastAppsLoad > 15000)) {
+          loadAppsList();
+        }
       });
     });
 
@@ -1348,12 +1446,12 @@
         showToast(t("toast_reloaded"));
         return;
       }
-      const res = await ksuExec(`sh "${SYNC_SH}" reload-ko`);
-      if (res.errno === 0) {
+      const res = await kfgpRunRc(`sh "${SYNC_SH}" reload-ko 2>&1`);
+      if (res.rc === 0) {
         showToast(t("toast_reloaded"));
         await refreshAll();
       } else {
-        showToast(t("toast_apply_err") + (res.stderr || `code ${res.errno}`));
+        showToast(t("toast_apply_err") + (res.stderr || res.stdout || `code ${res.rc}`));
       }
     });
 
@@ -1363,10 +1461,11 @@
         const hmaJson = JSON.parse(jsonText);
         let presetCache = null;
         if (!isDemo) {
-          const cacheRes = await ksuExec(`sh "${SYNC_SH}" read-hma-cache`);
-          if (cacheRes.errno === 0 && cacheRes.stdout.trim()) {
+          const cacheRes = await ksuExec(`sh "${SYNC_SH}" read-hma-cache-b64`);
+          const cacheText = markedB64Output(cacheRes.stdout, "KFGCACHE:");
+          if (cacheText && cacheText.trim()) {
             try {
-              presetCache = JSON.parse(cacheRes.stdout.trim());
+              presetCache = JSON.parse(cacheText.trim());
             } catch (_) {}
           }
         } else {
@@ -1438,8 +1537,8 @@
         await ksuExec(`mkdir -p /data/adb/kfgp && cat <<'__FGP_CONF_EOF__' > "${tmpConf}"\n${text}__FGP_CONF_EOF__\nchmod 0600 "${tmpConf}" && mv -f "${tmpConf}" "${CONF_FILE}"`);
       }
 
-      const nativeRes = await ksuExec(`sh "${SYNC_SH}" hma-sync --force`);
-      if (nativeRes.errno === 0) {
+      const nativeRes = await kfgpRunRc(`sh "${SYNC_SH}" hma-sync --force 2>&1`);
+      if (nativeRes.rc === 0) {
         await refreshAll();
         if (hmaWatchState && hmaWatchState.state) {
           const st = hmaWatchState.state;
@@ -1456,18 +1555,19 @@
       }
 
       /* Fallback to JS compiler if native fgp_sync binary is absent */
-      if (nativeRes.errno === 127) {
+      if (nativeRes.rc === 127) {
         config.hma_auto_sync = true;
-        const res = await ksuExec(`sh "${SYNC_SH}" read-hma-config`);
-        if (res.errno !== 0 || !res.stdout.trim()) {
+        const res = await ksuExec(`sh "${SYNC_SH}" read-hma-config-b64`);
+        const hmaText = markedB64Output(res.stdout, "KFGHMA:");
+        if (!hmaText || !hmaText.trim()) {
           showToast(t("hma_import_err") + (res.stderr || "config.json not found"));
           return;
         }
-        await importHmaJsonString(res.stdout);
+        await importHmaJsonString(hmaText);
         return;
       }
 
-      showToast(t("hma_import_err") + (nativeRes.stderr || nativeRes.stdout || `code ${nativeRes.errno}`));
+      showToast(t("hma_import_err") + (nativeRes.stderr || nativeRes.stdout || `code ${nativeRes.rc}`));
     });
 
     $("btnHmaImportFile").addEventListener("click", () => {
@@ -1557,8 +1657,9 @@
       if (isDemo) {
         found = ["me.weishu.kernelsu", "org.lsposed.manager", "com.tsng.hidemyapplist", "com.termux"];
       } else {
-        const res = await ksuExec(`sh "${SYNC_SH}" preset-sensitive`);
-        found = res.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+        const res = await ksuExec(`sh "${SYNC_SH}" preset-sensitive-b64`);
+        const preText = markedB64Output(res.stdout, "KFGPRE:");
+        found = (preText !== null ? preText : res.stdout).split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
       }
       if (found.length === 0) {
         showToast(t("toast_preset_none"));
@@ -1664,8 +1765,8 @@
     applyI18n();
     refreshAll();
     setInterval(() => {
-      if (!dirty && !document.hidden && !isDemo) {
-        refreshAll();
+      if (!dirty && !isDemo) {
+        refreshAll({ light: true, silent: true });
       }
     }, 5000);
   });

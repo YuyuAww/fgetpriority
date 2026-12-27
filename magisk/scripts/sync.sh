@@ -587,8 +587,9 @@ cmd_watch_ensure() {
 	if "$FGPSYNC" status 2>/dev/null | grep -q '"running":true'; then
 		return 0
 	fi
-	# fgp_sync ignores SIGHUP internally, avoiding any dependency on nohup
-	"$FGPSYNC" watch </dev/null >/dev/null 2>&1 &
+	# fgp_sync ignores SIGHUP internally; setsid detaches from the WebUI/ksu shell
+	# process group so the watcher survives after the command returns.
+	setsid "$FGPSYNC" watch </dev/null >/dev/null 2>&1 &
 	return 0
 }
 
@@ -617,6 +618,23 @@ cmd_hma_sync() {
 	return "$_rc"
 }
 
+b64_stdin() {
+	base64 2>/dev/null | tr -d '\n\r'
+}
+
+# Single-line combined snapshot for the WebUI (safe for sync single-line ksu.exec bridges).
+cmd_webui_snapshot() {
+	_st="$(cmd_status)"
+	_env="$(cmd_find_hma)"
+	_watch="$(cmd_hma_status)"
+	if [ -r "$CONF_FILE" ]; then
+		_cfg="$(cat "$CONF_FILE" | b64_stdin)"
+	else
+		_cfg="$(print_default_config | b64_stdin)"
+	fi
+	printf '{"status":%s,"hmaEnv":%s,"watch":%s,"configB64":"%s"}\n' "$_st" "$_env" "$_watch" "$_cfg"
+}
+
 cmd_hma_status() {
 	if [ -x "$FGPSYNC" ]; then
 		"$FGPSYNC" status 2>/dev/null && return 0
@@ -639,8 +657,18 @@ case "${1:-apply}" in
 	list-apps)
 		cmd_list_apps
 		;;
+	list-apps-b64)
+		printf 'KFGAPPS:'
+		cmd_list_apps | b64_stdin
+		echo
+		;;
 	preset-sensitive)
 		cmd_preset_sensitive
+		;;
+	preset-sensitive-b64)
+		printf 'KFGPRE:'
+		cmd_preset_sensitive | b64_stdin
+		echo
 		;;
 	read-config)
 		if [ -r "$CONF_FILE" ]; then
@@ -649,14 +677,36 @@ case "${1:-apply}" in
 			print_default_config
 		fi
 		;;
+	read-config-b64)
+		printf 'KFGCFG:'
+		if [ -r "$CONF_FILE" ]; then
+			cat "$CONF_FILE" | b64_stdin
+		else
+			print_default_config | b64_stdin
+		fi
+		echo
+		;;
 	find-hma)
 		cmd_find_hma
 		;;
 	read-hma-config)
 		cmd_read_hma_config
 		;;
+	read-hma-config-b64)
+		printf 'KFGHMA:'
+		cmd_read_hma_config 2>/dev/null | b64_stdin
+		echo
+		;;
 	read-hma-cache)
 		cmd_read_hma_cache
+		;;
+	read-hma-cache-b64)
+		printf 'KFGCACHE:'
+		cmd_read_hma_cache 2>/dev/null | b64_stdin
+		echo
+		;;
+	webui-snapshot)
+		cmd_webui_snapshot
 		;;
 	hma-sync)
 		shift
@@ -678,7 +728,7 @@ case "${1:-apply}" in
 		cmd_reload_ko
 		;;
 	*)
-		echo "Usage: sync.sh [apply|--early|status|list-apps|preset-sensitive|read-config|find-hma|read-hma-config|read-hma-cache|hma-sync|hma-status|watch-ensure|watch-restart|watch-stop|reload-ko]" >&2
+		echo "Usage: sync.sh [apply|--early|status|list-apps|preset-sensitive|read-config|find-hma|read-hma-config|read-hma-cache|webui-snapshot|list-apps-b64|preset-sensitive-b64|read-config-b64|read-hma-config-b64|read-hma-cache-b64|hma-sync|hma-status|watch-ensure|watch-restart|watch-stop|reload-ko]" >&2
 		exit 2
 		;;
 esac
