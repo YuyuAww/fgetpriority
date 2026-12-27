@@ -42,7 +42,9 @@ kfgp-module.zip
 
 ## 安装方法
 
-1. 选择与目标构建对应的模块包。开发快照不代表正式发布。
+> 版本代码从 1 起算。若已安装版本代码更高的开发包，管理器可能判定为降级。请先备份配置。
+
+1. 首个正式版本为 `v1.0.0`（versionCode 1）。发布后，[GitHub Releases](https://github.com/YuyuAww/fgetpriority/releases) 中对应的文件名为 `kfgp-module-v1.0.0.zip`。
 2. 在 KernelPatch / FolkPatch / APatch / Magisk 管理器里选择“从本地安装模块”。
 3. 重启手机（或加载 KPM 后手动执行 `/data/adb/modules/kfgp/service.sh`）。
 4. 打开模块 WebUI；若使用 **HMA-OSS**，点击 **「一键读取本机 HMA-OSS」**（或导入 JSON），之后 Watcher 会实时保持规则同步。

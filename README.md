@@ -43,7 +43,9 @@ kfgp-module.zip
 
 ## Installation
 
-1. Use the module archive for the selected build. Development snapshots are not official releases.
+> Version numbering starts at 1. A manager may consider this a downgrade if a development build with a higher version code is already installed. Back up your configuration first.
+
+1. The first stable version is `v1.0.0` (versionCode 1). Once published, its archive is `kfgp-module-v1.0.0.zip` on [Releases](https://github.com/YuyuAww/fgetpriority/releases).
 2. Install it in KernelPatch / FolkPatch / APatch / Magisk manager ("Install from local").
 3. Reboot (or run `/data/adb/modules/kfgp/service.sh` manually after loading KPM).
 4. Open the module WebUI. If you use **HMA-OSS**, tap **一键读取本机 HMA-OSS** (or import JSON) — the watcher keeps rules in sync afterwards.

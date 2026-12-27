@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 KPM_NAME("kfgp");
-KPM_VERSION("dev");
+KPM_VERSION("1.0.0");
 KPM_LICENSE("GPL");
 KPM_AUTHOR("YuyuAww");
 KPM_DESCRIPTION("getpriority UID filter KPM for 4.19 KernelPatch/FolkPatch");
