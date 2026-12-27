@@ -1,3 +1,6 @@
+/* KernelSU/WebUI X exposes the real status/navigation-bar insets here. */
+@import "https://mui.kernelsu.org/internal/insets.css";
+
 :root {
   /* Class-White (类白色) Alabaster Light Palette */
   --bg-canvas: #f5f7fa;
