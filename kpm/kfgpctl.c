@@ -283,7 +283,7 @@ static int sync_multi(const char *pkg_list_str) {
 
 int main(int argc, char **argv) {
     if (argc < 2) {
-        printf("usage: kfgpctl <load <kpm>|unload|status|enable|rule|clear|sync <pkgs...>|daemon '<pkg1 pkg2>' <sec> [disable_flag]>\n");
+        printf("usage: kfgpctl <load <kpm>|unload|status|enable|rule|exempt|clear|sync <pkgs...>|daemon '<pkg1 pkg2>' <sec> [disable_flag]|batch <file>|probe <uid>>\n");
         return 1;
     }
     const char *cmd = argv[1];
@@ -316,6 +316,41 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[2], "*")) snprintf(a, sizeof(a), "rule %u %s", 0xFFFFFFFFU, argv[3]);
         else snprintf(a, sizeof(a), "rule %s %s", argv[2], argv[3]);
         return do_ctl(a, NULL, 0) == 0 ? 0 : 4;
+    }
+    if (!strcmp(cmd, "exempt") && argc >= 3) {
+        char a[64]; snprintf(a, sizeof(a), "exempt %s", argv[2]);
+        return do_ctl(a, NULL, 0) == 0 ? 0 : 4;
+    }
+    if (!strcmp(cmd, "batch") && argc >= 3) {
+        FILE *f = fopen(argv[2], "r");
+        if (!f) { fprintf(stderr, "batch: cannot open %s\n", argv[2]); return 6; }
+        char line[512];
+        int fail = 0, ok = 0;
+        while (fgets(line, sizeof(line), f)) {
+            char *p = line;
+            while (*p == ' ' || *p == '\t') p++;
+            size_t l = strlen(p);
+            while (l > 0 && (p[l-1] == '\n' || p[l-1] == '\r' || p[l-1] == ' ' || p[l-1] == '\t')) p[--l] = '\0';
+            if (l == 0 || *p == '#') continue;
+            char out[128];
+            long r = do_ctl(p, out, sizeof(out));
+            if (r < 0) { fail++; fprintf(stderr, "batch: failed (%ld): %s\n", r, p); }
+            else ok++;
+        }
+        fclose(f);
+        if (fail) { fprintf(stderr, "batch: %d ok, %d failed\n", ok, fail); return 6; }
+        return 0;
+    }
+    if (!strcmp(cmd, "probe") && argc >= 3) {
+        unsigned long uid = strtoul(argv[2], NULL, 10);
+        long gp = syscall(SYS_getpriority, PRIO_USER, (int)uid);
+#ifdef SYS_ioprio_get
+        long io = syscall(SYS_ioprio_get, 3, (int)uid);
+#else
+        long io = -1;
+#endif
+        printf("{\"uid\":%lu,\"getpriority\":%ld,\"ioprio_get\":%ld}\n", uid, gp, io);
+        return 0;
     }
     if (!strcmp(cmd, "sync") && argc >= 3) {
         char list[512] = {0};

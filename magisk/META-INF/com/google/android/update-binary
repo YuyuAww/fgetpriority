@@ -52,10 +52,9 @@ fi
 chown -R 0:0 "$MODPATH"
 chmod 0755 "$MODPATH"
 chmod 0644 "$MODPATH/module.prop" "$MODPATH/kfgp.kpm" 2>/dev/null
-[ -f "$MODPATH/config.conf" ] || printf 'CALLER_PKGS="com.eltavine.duckdetector"\nSYNC_INTERVAL=15\n' > "$MODPATH/config.conf"
-chmod 0644 "$MODPATH/config.conf"
 chmod 0755 "$MODPATH"/*.sh 2>/dev/null
 [ -d "$MODPATH/bin" ] && chmod 0755 "$MODPATH/bin" "$MODPATH/bin"/*
+[ -d "$MODPATH/scripts" ] && chmod 0755 "$MODPATH/scripts" "$MODPATH/scripts"/* && chmod 0644 "$MODPATH/scripts/kfgp_apply.awk" 2>/dev/null
 [ -d "$MODPATH/webroot" ] && chmod 0755 "$MODPATH/webroot" && chmod 0644 "$MODPATH/webroot"/*
 [ -f "$MODPATH/icon.png" ] && chmod 0644 "$MODPATH/icon.png"
 

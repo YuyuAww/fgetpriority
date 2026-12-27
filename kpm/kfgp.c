@@ -26,7 +26,8 @@ struct pt_regs_min {
 #define IOPRIO_WHO_USER 3
 #define ESRCH_NEG (-3L)
 #define WILDCARD_CALLER 0xFFFFFFFFU
-#define MAX_RULES 512
+#define MAX_RULES 8192
+#define MAX_EXEMPT 512
 
 struct rule {
     uint32_t caller;
@@ -37,10 +38,53 @@ static struct rule g_rules[MAX_RULES];
 static volatile int g_nrules = 0;
 static volatile int g_enabled = 0;
 static volatile uint64_t g_hits = 0;
+static uint32_t g_exempt[MAX_EXEMPT];
+static volatile int g_nexempt = 0;
 
 static void *s_getpriority = 0;
 static void *s_setpriority = 0;
 static void *s_ioprio_get = 0;
+
+static int is_exempt(uint32_t u)
+{
+    int n = g_nexempt;
+    for (int i = 0; i < n; i++) {
+        if (g_exempt[i] == u) return 1;
+    }
+    return 0;
+}
+
+/* SDK sandbox caller UID (20000..29999) maps to host app UID (10000..19999). */
+static uint32_t map_caller(uint32_t cu)
+{
+    if (cu >= 20000U && cu < 30000U) return cu - 10000U;
+    return cu;
+}
+
+static int hidden_match(uint32_t cu_raw, uint32_t who)
+{
+    if (!g_enabled) return 0;
+    if (cu_raw == 0 || cu_raw == who) return 0;
+
+    uint32_t cu = map_caller(cu_raw);
+    if (cu == who) return 0;
+    /* A host app querying its own SDK sandbox UID stays visible. */
+    if (cu >= 10000U && cu < 20000U && who == cu + 10000U) return 0;
+    if (is_exempt(cu_raw) || (cu != cu_raw && is_exempt(cu))) return 0;
+
+    int n = g_nrules;
+    for (int i = 0; i < n; i++) {
+        uint32_t c = g_rules[i].caller;
+        if (c == WILDCARD_CALLER) {
+            /* Global wildcard applies to regular app callers only. */
+            if (cu < 10000U || cu >= 20000U) continue;
+        } else if (c != cu && c != cu_raw) {
+            continue;
+        }
+        if (g_rules[i].target == who) return 1;
+    }
+    return 0;
+}
 
 static uint64_t check_hidden(uint64_t uregs_ptr, uint32_t expected_which)
 {
@@ -51,18 +95,9 @@ static uint64_t check_hidden(uint64_t uregs_ptr, uint32_t expected_which)
     uint32_t who = (uint32_t)r->regs[1];
     if (which != expected_which || who == 0) return 0;
 
-    uint32_t cu = (uint32_t)current_uid();
-    if (cu == 0 || cu == who) return 0;
-
-    int n = g_nrules;
-    for (int i = 0; i < n; i++) {
-        uint32_t c = g_rules[i].caller;
-        if (c != cu && !(c == WILDCARD_CALLER && cu >= 10000 && cu < 20000))
-            continue;
-        if (g_rules[i].target == who) {
-            g_hits = g_hits + 1;
-            return 1;
-        }
+    if (hidden_match((uint32_t)current_uid(), who)) {
+        g_hits = g_hits + 1;
+        return 1;
     }
     return 0;
 }
@@ -120,6 +155,10 @@ static int str_starts(const char *s, const char *pre)
 static long kfgp_init(const char *args, const char *event, void *reserved)
 {
     (void)args; (void)event; (void)reserved;
+    g_enabled = 0;
+    g_nrules = 0;
+    g_nexempt = 0;
+
     p_snprintf = (void *)kallsyms_lookup_name("snprintf");
     p_strlen = (void *)kallsyms_lookup_name("strlen");
     if (!p_snprintf || !p_strlen) {
@@ -160,18 +199,19 @@ static long reply_to_user(char *out_msg, int outlen, const char *s)
 static long kfgp_ctl0(const char *args, char *out_msg, int outlen)
 {
     if (!args) return -1;
-    char kbuf[128];
+    char kbuf[160];
     const char *p = args;
     while (*p == ' ') p++;
 
     if (str_starts(p, "status")) {
         p_snprintf(kbuf, sizeof(kbuf),
-                   "{\"enabled\":%d,\"rules\":%d,\"hits\":%llu}",
-                   g_enabled, g_nrules, (unsigned long long)g_hits);
+                   "{\"loaded\":true,\"enabled\":%d,\"rules\":%d,\"hits\":%llu,\"exempt\":%d}",
+                   g_enabled, g_nrules, (unsigned long long)g_hits, g_nexempt);
         return reply_to_user(out_msg, outlen, kbuf);
     }
     if (str_starts(p, "clear")) {
         g_nrules = 0;
+        g_nexempt = 0;
         if (out_msg) reply_to_user(out_msg, outlen, "ok");
         return 0;
     }
@@ -179,6 +219,21 @@ static long kfgp_ctl0(const char *args, char *out_msg, int outlen)
         p += 6;
         uint32_t v = parse_u32(&p);
         g_enabled = v ? 1 : 0;
+        if (out_msg) reply_to_user(out_msg, outlen, "ok");
+        return 0;
+    }
+    if (str_starts(p, "exempt")) {
+        p += 6;
+        uint32_t u = parse_u32(&p);
+        if (u == 0) return -2;
+        if (is_exempt(u)) {
+            if (out_msg) reply_to_user(out_msg, outlen, "dup");
+            return 0;
+        }
+        int n = g_nexempt;
+        if (n >= MAX_EXEMPT) return -3;
+        g_exempt[n] = u;
+        g_nexempt = n + 1;
         if (out_msg) reply_to_user(out_msg, outlen, "ok");
         return 0;
     }
@@ -202,6 +257,13 @@ static long kfgp_ctl0(const char *args, char *out_msg, int outlen)
         if (out_msg) reply_to_user(out_msg, outlen, "ok");
         return 0;
     }
+    if (str_starts(p, "test")) {
+        p += 4;
+        uint32_t c = parse_u32(&p);
+        uint32_t t = parse_u32(&p);
+        int r = hidden_match(c, t) ? 1 : 0;
+        return reply_to_user(out_msg, outlen, r ? "1" : "0");
+    }
     return -9;
 }
 
@@ -210,6 +272,7 @@ static long kfgp_exit(void *reserved)
     (void)reserved;
     g_enabled = 0;
     g_nrules = 0;
+    g_nexempt = 0;
     if (s_getpriority) hook_unwrap_remove(s_getpriority, before_getpriority, 0, 1);
     if (s_setpriority) hook_unwrap_remove(s_setpriority, before_setpriority, 0, 1);
     if (s_ioprio_get) hook_unwrap_remove(s_ioprio_get, before_ioprio_get, 0, 1);
