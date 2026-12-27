@@ -1,0 +1,128 @@
+name: Build kfgp KPM Module
+on:
+  push:
+    branches: [ master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  # Distinct pushes must not evict each other from the release queue.
+  group: kfgp-${{ github.event_name == 'workflow_dispatch' && 'release' || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Read version from module.prop
+        id: ver
+        run: |
+          set -eu
+          version=$(sed -n 's/^version=//p' magisk/module.prop)
+          code=$(sed -n 's/^versionCode=//p' magisk/module.prop)
+          test -n "$version" && test -n "$code"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
+      - name: Build kfgp.kpm
+        run: |
+          set -euxo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu zip
+          git clone --depth 1 https://github.com/bmax121/KernelPatch.git /tmp/KernelPatch
+          KP=/tmp/KernelPatch
+          INCS="-I$KP/kernel/include -I$KP/kernel/patch/include -I$KP/kernel/linux/include -I$KP/kernel/linux/arch/arm64/include -I$KP/kernel/linux/tools/arch/arm64/include"
+          FLAGS="-nostdinc -fno-builtin -fno-common -fno-pic -fno-PIC -fno-pie -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-exceptions -fno-jump-tables -fno-tree-switch-conversion -std=gnu11 -O2"
+          mkdir -p out
+          aarch64-linux-gnu-gcc $FLAGS $INCS -Tkpm/kpm.lds -c kpm/kfgp.c -o out/kfgp.o
+          aarch64-linux-gnu-gcc -nostdlib -r -o out/kfgp.kpm out/kfgp.o
+
+      - name: Build kfgpctl and fgp_sync (static ARM64)
+        run: |
+          set -euxo pipefail
+          NDK=$(ls -d /usr/local/lib/android/sdk/ndk/* | sort -V | tail -n1)
+          TC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "$TC/aarch64-linux-android29-clang" -static -O2 -o out/kfgpctl kpm/kfgpctl.c
+          "$TC/llvm-strip" -s out/kfgpctl
+          "$TC/aarch64-linux-android29-clang++" \
+            -std=c++17 -Os -Wall -Wextra -Werror \
+            -static-libstdc++ -fno-exceptions -fno-rtti \
+            -fPIE -pie -ffunction-sections -fdata-sections \
+            -Wl,--gc-sections -Wl,--build-id=none \
+            -o out/fgp_sync kpm/fgp_sync.cpp
+          "$TC/llvm-strip" -s out/fgp_sync
+
+      - name: Package standard Magisk/APatch module ZIP
+        run: |
+          set -euxo pipefail
+          STAGE=$(mktemp -d)
+          cp -r magisk/. "$STAGE/"
+          mkdir -p "$STAGE/bin"
+          cp out/kfgp.kpm "$STAGE/kfgp.kpm"
+          cp out/kfgpctl "$STAGE/bin/kfgpctl"
+          cp out/fgp_sync "$STAGE/bin/fgp_sync"
+          python3 -c "import base64;open('$STAGE/icon.png','wb').write(base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAQAAAC1+jfqAAAAF0lEQVR42mNkYPj/n4GBgYGJAQoAHgQCAKf/BwHY/5mYAAAAAElFTkSuQmCC'))"
+
+          test -f "$STAGE/META-INF/com/google/android/update-binary"
+          test -f "$STAGE/META-INF/com/google/android/updater-script"
+
+          chmod 0644 "$STAGE/module.prop" "$STAGE/kfgp.kpm" "$STAGE/icon.png" \
+            "$STAGE/webroot/index.html" "$STAGE/webroot/app.js" "$STAGE/webroot/style.css" \
+            "$STAGE/webroot/hma_presets.js" "$STAGE/scripts/kfgp_apply.awk" \
+            "$STAGE/META-INF/com/google/android/updater-script"
+          chmod 0755 "$STAGE"/*.sh "$STAGE/scripts/sync.sh" "$STAGE/bin/kfgpctl" \
+            "$STAGE/bin/fgp_sync" "$STAGE/META-INF/com/google/android/update-binary"
+
+          for s in "$STAGE"/*.sh "$STAGE/scripts/sync.sh" "$STAGE/META-INF/com/google/android/update-binary"; do bash -n "$s"; done
+
+          (cd "$STAGE" && zip -qr "$GITHUB_WORKSPACE/out/kfgp-module.zip" .)
+
+          python3 - <<'PY'
+          import zipfile
+          z = zipfile.ZipFile('out/kfgp-module.zip')
+          names = set(z.namelist())
+          for m in ['META-INF/com/google/android/update-binary', 'META-INF/com/google/android/updater-script', 'webroot/index.html', 'webroot/app.js', 'webroot/style.css', 'webroot/hma_presets.js', 'scripts/sync.sh', 'scripts/kfgp_apply.awk', 'bin/kfgpctl', 'bin/fgp_sync']:
+              assert m in names, f'missing {m} in zip'
+          assert z.getinfo('META-INF/com/google/android/update-binary').external_attr >> 16 & 0o111
+          print('ZIP verified: META-INF installer + WebUI + fgp_sync present and executable')
+          PY
+          ls -lh out/kfgp-module.zip out/kfgp.kpm out/kfgpctl out/fgp_sync
+
+      - name: Name release artifacts with version
+        run: |
+          set -eu
+          V="${{ steps.ver.outputs.version }}"
+          cp out/kfgp-module.zip "out/kfgp-module-$V.zip"
+          cp out/kfgp.kpm "out/kfgp-$V.kpm"
+          cp out/kfgpctl "out/kfgpctl-$V"
+          cp out/fgp_sync "out/fgp_sync-$V"
+          ls -lh "out/kfgp-module-$V.zip" "out/kfgp-$V.kpm" "out/kfgpctl-$V" "out/fgp_sync-$V"
+
+      - name: Upload to GitHub Release
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          V="${{ steps.ver.outputs.version }}"
+          CODE="${{ steps.ver.outputs.code }}"
+          ZIP="out/kfgp-module-$V.zip"
+          NOTES="kfgp $V (versionCode $CODE). See changelog.md at commit $GITHUB_SHA. ZIP SHA256: $(sha256sum "$ZIP" | awk '{print $1}')"
+
+          # Published releases are immutable. Never delete or overwrite them on a rerun.
+          if gh release view "$V" >/dev/null 2>&1; then
+            echo "::notice::Release $V already exists; leaving it unchanged."
+            exit 0
+          fi
+          gh release create "$V" "$ZIP" "out/kfgp-$V.kpm" "out/kfgpctl-$V" "out/fgp_sync-$V" \
+            --target "$GITHUB_SHA" \
+            --title "kfgp $V" \
+            --notes "$NOTES" \
+            --latest
