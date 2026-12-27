@@ -1,2 +1,13 @@
+# Local build outputs
 out/
 *.zip
+*.o
+*.kpm
+
+# Local editor and OS files
+*.swp
+*.swo
+.DS_Store
+
+# Python helper caches
+__pycache__/
